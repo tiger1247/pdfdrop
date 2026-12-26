@@ -287,9 +287,9 @@ class ToolDialog(tk.Toplevel):
         r = self._row("Style")
         ttk.Combobox(r, values=["{n}", "Page {n}", "Page {n} of {total}", "{n} / {total}", "- {n} -"],
                      textvariable=self.tmpl, width=22).pack(side="left")
-        self.start = tk.StringVar(value="1")
+        self.first_number = tk.StringVar(value="1")
         r = self._row("Start at")
-        ttk.Spinbox(r, from_=0, to=9999, width=6, textvariable=self.start).pack(side="left")
+        ttk.Spinbox(r, from_=0, to=9999, width=6, textvariable=self.first_number).pack(side="left")
         self._ranges_row("Number pages")
 
     def _opts_watermark(self):
@@ -314,10 +314,14 @@ class ToolDialog(tk.Toplevel):
         return os.path.join(os.path.dirname(src), os.path.splitext(os.path.basename(src))[0] + suffix + ext)
 
     def _ask_save(self, suggested):
-        return filedialog.asksaveasfilename(parent=self, title="Save as", defaultextension=".pdf",
+        out = filedialog.asksaveasfilename(parent=self, title="Save as", defaultextension=".pdf",
                                             initialdir=os.path.dirname(suggested),
                                             initialfile=os.path.basename(pdfops.unique_path(suggested)),
                                             filetypes=[("PDF", "*.pdf")])
+
+        if out and any(os.path.normcase(os.path.realpath(out))==os.path.normcase(os.path.realpath(src)) for src in self.files):
+            raise ValueError("Choose a different filename to keep your original file.")
+        return out
 
     def start(self):
         if not self.files:
@@ -327,7 +331,7 @@ class ToolDialog(tk.Toplevel):
         pw = self.passwords.get(self.files[0])
         try:
             job, out_desc = self._plan(k, pw)
-        except ValueError as e:
+        except (ValueError,tk.TclError) as e:
             messagebox.showerror(core.APP_NAME, str(e), parent=self)
             return
         if job is None:
@@ -352,74 +356,81 @@ class ToolDialog(tk.Toplevel):
 
     def _plan(self, k, pw):
         f0 = self.files[0]
+        files = list(self.files)
+        # Read every Tk variable on the UI thread before dispatching the PDF operation.
+        values = {name:v.get() for name,v in vars(self).items() if isinstance(v,tk.Variable)}
         if k == "merge":
-            if len(self.files) < 2:
+            if len(files) < 2:
                 raise ValueError("Add at least two files to merge.")
             out = self._ask_save(os.path.join(os.path.dirname(f0), "Merged.pdf"))
             pws = dict(self.passwords)
-            for p in self.files:
+            for p in files:
                 if p.lower().endswith(".pdf") and p not in pws:
                     got = self._ask_password_if_needed(p)
                     if got is False:
                         return None, None
                     if got:
                         pws[p] = got
-            return (lambda prog: pdfops.merge(self.files, out, pws, prog)) if out else None, "file"
+            return (lambda prog: pdfops.merge(files, out, pws, prog)) if out else None, "file"
         if k == "img2pdf":
             out = self._ask_save(os.path.join(os.path.dirname(f0), "Pictures.pdf"))
-            return (lambda prog: pdfops.images_to_pdf(self.files, out, self.paper.get(), prog)) if out else None, "file"
+            return (lambda prog: pdfops.images_to_pdf(files, out, values["paper"], prog)) if out else None, "file"
         if k == "split":
-            mode = self.mode.get()
+            mode = values["mode"]
             if mode == "extract":
-                pdfops.parse_ranges(self.ranges.get(), self.page_count)
+                pdfops.parse_ranges(values["ranges"], self.page_count)
                 out = self._ask_save(self._default_out(" (extract)"))
-                return (lambda prog: pdfops.extract(f0, self.ranges.get(), out, pw)) if out else None, "file"
+                return (lambda prog: pdfops.extract(f0, values["ranges"], out, pw)) if out else None, "file"
             if mode == "ranges":
-                for part in self.ranges.get().split(","):
+                for part in values["ranges"].split(","):
                     if part.strip():
                         pdfops.parse_ranges(part, self.page_count)
             out_dir = os.path.join(os.path.dirname(f0), os.path.splitext(os.path.basename(f0))[0] + " (split)")
-            every = int(self.every.get() or 1)
-            return (lambda prog: pdfops.split(f0, out_dir, mode, every, self.ranges.get(), pw, prog)), "folder"
+            if mode == "ranges" and not values["ranges"].strip(", "):
+                raise ValueError("Enter at least one page range.")
+            every = int(values["every"] or 1) if mode=="every" else 1
+            if every<1:
+                raise ValueError("Choose at least one page per file.")
+            return (lambda prog: pdfops.split(f0, out_dir, mode, every, values["ranges"], pw, prog)), "folder"
         if k == "compress":
             out = self._ask_save(self._default_out(" (small)"))
-            return (lambda prog: pdfops.compress(f0, out, self.level.get(), pw)) if out else None, "compress"
+            return (lambda prog: pdfops.compress(f0, out, values["level"], pw)) if out else None, "compress"
         if k == "rotate":
-            pdfops.parse_ranges(self.ranges.get(), self.page_count)
+            pdfops.parse_ranges(values["ranges"], self.page_count)
             out = self._ask_save(self._default_out(" (rotated)"))
-            return (lambda prog: pdfops.rotate(f0, out, self.angle.get(), self.ranges.get(), pw)) if out else None, "file"
+            return (lambda prog: pdfops.rotate(f0, out, values["angle"], values["ranges"], pw)) if out else None, "file"
         if k == "pdf2img":
-            pdfops.parse_ranges(self.ranges.get(), self.page_count)
+            pdfops.parse_ranges(values["ranges"], self.page_count)
             out_dir = os.path.join(os.path.dirname(f0), os.path.splitext(os.path.basename(f0))[0] + " (images)")
-            return (lambda prog: pdfops.pdf_to_images(f0, out_dir, self.dpi.get(), self.fmt.get(), self.ranges.get(),
+            return (lambda prog: pdfops.pdf_to_images(f0, out_dir, values["dpi"], values["fmt"], values["ranges"],
                                                       pw, prog)), "folder"
         if k == "protect":
-            if not self.pw1.get():
+            if not values["pw1"]:
                 raise ValueError("Type a password.")
-            if self.pw1.get() != self.pw2.get():
+            if values["pw1"] != values["pw2"]:
                 raise ValueError("The two passwords don't match.")
             out = self._ask_save(self._default_out(" (locked)"))
-            return (lambda prog: pdfops.protect(f0, out, self.pw1.get(), allow_print=self.allow_print.get(),
-                                                allow_copy=self.allow_copy.get(), password=pw)) if out else None, "file"
+            return (lambda prog: pdfops.protect(f0, out, values["pw1"], allow_print=values["allow_print"],
+                                                allow_copy=values["allow_copy"], password=pw)) if out else None, "file"
         if k == "unlock":
-            if not self.pw1.get():
+            if not values["pw1"]:
                 raise ValueError("Type the PDF's current password.")
             out = self._ask_save(self._default_out(" (unlocked)"))
-            return (lambda prog: pdfops.unlock(f0, out, self.pw1.get())) if out else None, "file"
+            return (lambda prog: pdfops.unlock(f0, out, values["pw1"])) if out else None, "file"
         if k == "numbers":
-            pdfops.parse_ranges(self.ranges.get(), self.page_count)
+            pdfops.parse_ranges(values["ranges"], self.page_count)
             out = self._ask_save(self._default_out(" (numbered)"))
-            start = int(self.start.get() or 1)
-            return (lambda prog: pdfops.page_numbers(f0, out, self.pos.get(), start, self.tmpl.get(),
-                                                     ranges=self.ranges.get(), password=pw)) if out else None, "file"
+            start = int(values["first_number"] or 1)
+            return (lambda prog: pdfops.page_numbers(f0, out, values["pos"], start, values["tmpl"],
+                                                     ranges=values["ranges"], password=pw)) if out else None, "file"
         if k == "watermark":
-            if not self.wm.get().strip():
+            if not values["wm"].strip():
                 raise ValueError("Type the watermark text.")
-            pdfops.parse_ranges(self.ranges.get(), self.page_count)
+            pdfops.parse_ranges(values["ranges"], self.page_count)
             out = self._ask_save(self._default_out(" (watermarked)"))
-            color = {"Red": (0.8, 0.1, 0.1), "Grey": (0.35, 0.35, 0.35), "Blue": (0.1, 0.3, 0.75)}[self.wm_color.get()]
-            return (lambda prog: pdfops.watermark(f0, out, self.wm.get().strip(), self.opacity.get(), color,
-                                                  self.diag.get(), self.ranges.get(), pw)) if out else None, "file"
+            color = {"Red": (0.8, 0.1, 0.1), "Grey": (0.35, 0.35, 0.35), "Blue": (0.1, 0.3, 0.75)}[values["wm_color"]]
+            return (lambda prog: pdfops.watermark(f0, out, values["wm"].strip(), values["opacity"], color,
+                                                  values["diag"], values["ranges"], pw)) if out else None, "file"
         raise ValueError("Unknown tool")
 
     def _done(self, res, kind):

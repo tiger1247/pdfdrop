@@ -1,4 +1,4 @@
-﻿"""Builds the PDFDrop MSIX for the Microsoft Store.
+"""Builds the PDFDrop MSIX for the Microsoft Store.
 
     build\\venv\\Scripts\\python packaging\\build_msix.py                         dev build (local test identity)
     build\\venv\\Scripts\\python packaging\\build_msix.py --store packaging\\store.json   Store build
@@ -24,7 +24,7 @@ LAYOUT = os.path.join(os.path.expanduser("~"), "PDFDrop-build", "layout")
 VENV_SITE = os.path.join(BUILD, "venv", "Lib", "site-packages")
 sys.path.insert(0, SRC)
 
-APP_FILES = ["main.py", "core.py", "editor.py", "tools.py", "pdfops.py", "wininteg.py", "storeapi.py", "icon.py", "app.ico"]
+APP_FILES = ["main.py", "core.py", "editor.py", "tools.py", "pdfops.py", "wininteg.py", "storeapi.py", "icon.py", "app.ico", "content_ops.py", "studio.py", "conceptx.jpg", "eng.traineddata", "TESSERACT-LICENSE.txt"]
 STDLIB_SKIP = {"test", "idlelib", "turtledemo", "ensurepip", "venv", "site-packages", "__pycache__",
                "pydoc_data", "lib2to3", "tkinter/test", "unittest/test"}
 # PyMuPDF 2.x installs optional AI/layout add-ons (onnxruntime, numpy, networkx...) that PDFDrop

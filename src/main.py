@@ -49,7 +49,7 @@ def listen(callback):
 
 
 TOOL_CARDS = [
-    ("edit", "Edit a PDF", "Add text, highlight, draw, sign, white-out, fill forms"),
+    ("edit", "Edit a PDF", "Change existing text, add images, sign and fill forms"),
     ("merge", "Merge", "Combine PDFs and images into one PDF"),
     ("split", "Split / extract", "Pull out pages or split into several files"),
     ("compress", "Compress", "Make a PDF much smaller to email or upload"),
@@ -60,6 +60,11 @@ TOOL_CARDS = [
     ("unlock", "Remove password", "Save an unlocked copy of your PDF"),
     ("numbers", "Page numbers", "Add page numbers to every page"),
     ("watermark", "Watermark", "Stamp text like DRAFT or CONFIDENTIAL"),
+    ("ocr", "Scan to text", "Recognize English text in scanned PDFs offline"),
+    ("docx", "PDF to Word", "Export editable text into a DOCX file"),
+    ("txt", "Extract text", "Save searchable text as a UTF-8 file"),
+    ("pictures", "Extract images", "Save individual embedded pictures"),
+    ("compare", "Compare PDFs", "Review text differences in a local HTML report"),
 ]
 CARD_COLORS = {"edit": "#e8f0fe", "merge": "#e6f4ea", "split": "#fef7e0", "compress": "#fce8e6",
                "rotate": "#f3e8fd", "img2pdf": "#e0f7fa", "pdf2img": "#fff3e0", "protect": "#eceff1",
@@ -143,23 +148,28 @@ class App:
         f = ttk.Frame(self.root, padding=(int(24 * k), int(18 * k)))
         head = ttk.Frame(f)
         head.pack(fill="x")
+        from PIL import Image, ImageTk
+        with Image.open(os.path.join(HERE,"conceptx.jpg")) as im:
+            self.logo = ImageTk.PhotoImage(im.crop((0,330,1024,694)).resize((int(112*k),int(40*k))))
+        ttk.Label(head,image=self.logo).pack(side="left",padx=(0,12))
         ttk.Label(head, text="PDFDrop", style="Title.TLabel").pack(side="left")
-        ttk.Label(head, text="   Edit, merge, split and compress PDFs, all offline", style="Sub.TLabel").pack(
+        ttk.Label(head, text="   Offline PDF studio", style="Sub.TLabel").pack(
             side="left", pady=(8, 0))
         ttk.Button(head, text="Open a PDF…", style="Big.TButton", command=self.open_dialog).pack(side="right")
 
+        self.return_btn=ttk.Button(head,text="Resume PDF",command=self.show_editor)
         grid = ttk.Frame(f)
         grid.pack(fill="x", pady=(int(16 * k), 0))
         cols = 4
         for i, (key, title, sub) in enumerate(TOOL_CARDS):
-            bg = CARD_COLORS[key]
+            bg = CARD_COLORS.get(key,"#f6e9fa" if i%2 else "#e1f5ed")
             card = tk.Frame(grid, bg=bg, cursor="hand2", highlightthickness=1, highlightbackground="#d6d9e0")
             card.grid(row=i // cols, column=i % cols, sticky="nsew", padx=int(6 * k), pady=int(6 * k))
             t = tk.Label(card, text=title, bg=bg, font=("Segoe UI Semibold", 12), anchor="w")
-            t.pack(fill="x", padx=int(14 * k), pady=(int(12 * k), 0))
+            t.pack(fill="x", padx=int(14 * k), pady=(int(7 * k), 0))
             s = tk.Label(card, text=sub, bg=bg, fg="#4a4f5c", font=("Segoe UI", 9), anchor="w", justify="left",
-                         wraplength=int(220 * k))
-            s.pack(fill="x", padx=int(14 * k), pady=(int(2 * k), int(14 * k)))
+                         wraplength=int(156 * k))
+            s.pack(fill="x", padx=int(14 * k), pady=(int(2 * k), int(8 * k)))
             for w in (card, t, s):
                 w.bind("<Button-1>", lambda e, key=key: self.run_tool(key))
                 w.bind("<Enter>", lambda e, c=card: c.configure(highlightbackground="#1a73e8"))
@@ -191,12 +201,16 @@ class App:
             lb.bind("<Button-1>", lambda e, p=p: self.open_paths([p]))
 
     def show_home(self):
+        self.editor._commit_text()
+        if self.editor.doc:
+            self.return_btn.pack(side="right",padx=6)
         self.editor.pack_forget()
         self._fill_recent()
         self.home.pack(fill="both", expand=True)
         self.root.title(core.APP_NAME)
 
     def show_editor(self):
+        self.editor._title()
         self.home.pack_forget()
         self.editor.pack(fill="both", expand=True)
 
@@ -238,6 +252,18 @@ class App:
             self.open_dialog()
             return
         if not self._licensed():
+            return
+        if key in ("ocr","txt","docx","pictures","compare"):
+            from tkinter import filedialog
+            path=filedialog.askopenfilename(parent=self.root,title="Choose a PDF",filetypes=[("PDF files","*.pdf")])
+            if path:
+                try:
+                    if self.editor.load(path):
+                        self.show_editor()
+                        self.root.after_idle(self.editor.recognize if key=="ocr" else lambda:self.editor.export(key))
+                except Exception as exc:
+                    from tkinter import messagebox
+                    messagebox.showerror(core.APP_NAME,str(exc),parent=self.root)
             return
         import tools
         tools.open_tool(self, key, files or [])
@@ -283,7 +309,7 @@ class App:
 
 
 def first_run_setup():
-    if core.PACKAGED or not core.DIRECT:
+    if core.PACKAGED or not core.DIRECT or os.environ.get("PD_PORTABLE") == "1":
         return
     marker = os.path.join(core.APPDATA_DIR, "installed-" + os.path.normcase(HERE).replace(":", "").replace("\\", "_"))
     if os.path.exists(marker):

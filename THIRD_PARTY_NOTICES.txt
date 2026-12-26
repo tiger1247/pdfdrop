@@ -12,3 +12,7 @@ Python 3.13 ............ Python Software Foundation License      https://www.pyt
 Pillow ................. MIT-CMU License                         https://github.com/python-pillow/Pillow
 tkinterdnd2 / tkdnd .... MIT / BSD-style                         https://github.com/Eliav2/tkinterdnd2
 PyWinRT ................ MIT                                     https://github.com/pywinrt/pywinrt
+
+English OCR model (eng.traineddata), tessdata_fast, Apache License 2.0
+https://github.com/tesseract-ocr/tessdata_fast
+See TESSERACT-LICENSE.txt alongside the model in the application directory.

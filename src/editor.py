@@ -16,14 +16,16 @@ from PIL import Image, ImageDraw, ImageTk
 
 import core
 import pdfops
+import content_ops
+from studio import Studio
 
-TOOLS = [("select", "Select"), ("text", "Text"), ("hl", "Highlight"), ("ink", "Draw"),
+TOOLS = [("select", "Select"), ("edit", "Edit text"), ("text", "Add text"), ("hl", "Highlight"), ("ink", "Draw"),
          ("white", "White-out"), ("image", "Image"), ("sign", "Sign")]
 HL_COLOR = "#ffd84d"
 THUMB_W = 120
 
 
-class Editor(ttk.Frame):
+class Editor(Studio, ttk.Frame):
     def __init__(self, master, app):
         super().__init__(master)
         self.app = app
@@ -49,13 +51,16 @@ class Editor(ttk.Frame):
     # ---------------------------------------------------------------- layout
     def _build(self):
         px = lambda v: int(v * self.k)  # noqa: E731
-        bar = ttk.Frame(self, padding=(8, 6))
+        bar = ttk.Frame(self, padding=(8, 4))
         bar.pack(fill="x")
         ttk.Button(bar, text="◀ Tools", command=self.app.show_home).pack(side="left")
         ttk.Button(bar, text="Open…", command=self.app.open_dialog).pack(side="left", padx=(8, 0))
-        ttk.Button(bar, text="Save", command=self.save).pack(side="left", padx=(4, 0))
-        ttk.Button(bar, text="Save as…", command=lambda: self.save(ask=True)).pack(side="left", padx=(4, 0))
+        ttk.Button(bar, width=6, text="Save", command=self.save).pack(side="left", padx=(4, 0))
+        ttk.Button(bar, width=8, text="Save as…", command=lambda: self.save(ask=True)).pack(side="left", padx=(4, 0))
         ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=8)
+        self.studio_bar(bar)
+        bar = ttk.Frame(self, padding=(8, 4))
+        bar.pack(fill="x")
         self.tool_var = tk.StringVar(value="select")
         for key, label in TOOLS:
             ttk.Radiobutton(bar, text=label, value=key, variable=self.tool_var, style="Toolbutton",
@@ -74,6 +79,10 @@ class Editor(ttk.Frame):
         ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=8)
         ttk.Button(bar, text="↶", width=3, command=self.undo).pack(side="left")
         ttk.Button(bar, text="↷", width=3, command=self.redo).pack(side="left", padx=(2, 0))
+        bar = ttk.Frame(self, padding=(8, 2))
+        bar.pack(fill="x")
+        self.mode_label = ttk.Label(bar, text="Select", foreground="#a30099", font=("Segoe UI Semibold", 10))
+        self.mode_label.pack(side="left")
         ttk.Button(bar, text="Fit", width=4, command=self.zoom_fit).pack(side="right")
         ttk.Button(bar, text="+", width=3, command=lambda: self.set_zoom(self.zoom * 1.2)).pack(side="right", padx=2)
         ttk.Button(bar, text="−", width=3, command=lambda: self.set_zoom(self.zoom / 1.2)).pack(side="right")
@@ -121,7 +130,7 @@ class Editor(ttk.Frame):
 
         self.status = ttk.Label(self, text="", style="Sub.TLabel", padding=(10, 2))
         self.status.pack(fill="x")
-        for seq, fn in (("<Control-z>", self.undo), ("<Control-y>", self.redo), ("<Control-s>", self.save),
+        for seq, fn in (("<Control-f>", self.search), ("<Control-g>", self.jump), ("<Control-z>", self.undo), ("<Control-y>", self.redo), ("<Control-s>", self.save),
                         ("<Delete>", self.delete_selected), ("<Next>", lambda: self.goto(self.page + 1)),
                         ("<Prior>", lambda: self.goto(self.page - 1)), ("<Escape>", self._escape)):
             self.app.root.bind(seq, lambda e, f=fn: self._key(e, f))
@@ -154,6 +163,14 @@ class Editor(ttk.Frame):
         if not doc.is_pdf:
             doc = pymupdf.open("pdf", doc.convert_to_pdf())
         self.doc, self.path = doc, path
+        self._save_copy = True
+        self._runs_key = self._field_page = None
+        self.tool = "select"
+        self.tool_var.set("select")
+        self._drag = None
+        self._runs_key = None
+        self.cv.configure(cursor="arrow")
+        self.mode_label.configure(text="Select   ·   Double-click PDF text to edit")
         self.objs = [[] for _ in range(doc.page_count)]
         self.page, self.sel, self.dirty = 0, None, False
         self.undo_stack.clear()
@@ -165,7 +182,7 @@ class Editor(ttk.Frame):
         self.after_idle(self.zoom_fit)
         has_forms = any(True for p in doc for _ in p.widgets())
         self.set_status("This PDF has form fields: choose Select and click a field to fill it in." if has_forms
-                        else "Tip: choose a tool above, then click or drag on the page.")
+                        else "Click Edit text to change existing words, or Add text to type anywhere. Use OCR for scans.")
         return True
 
     def _title(self):
@@ -173,6 +190,7 @@ class Editor(ttk.Frame):
         self.app.root.title(f"{'• ' if self.dirty else ''}{name} - {core.APP_NAME}")
 
     def confirm_discard(self):
+        self._commit_text()
         if not self.dirty:
             return True
         r = messagebox.askyesnocancel(core.APP_NAME, "Save changes to "
@@ -190,8 +208,14 @@ class Editor(ttk.Frame):
     # ---------------------------------------------------------------- undo
     def push_undo(self, doc_change=False):
         self.undo_stack.append(self._snapshot(doc_change))
-        del self.undo_stack[:-40]
+        self.trim_history()
         self.redo_stack.clear()
+
+    def trim_history(self):
+        del self.undo_stack[:-40]
+        total = sum(len(s["doc"] or b"") for s in self.undo_stack)
+        while len(self.undo_stack) > 1 and total > 128 * 1024**2:
+            total -= len(self.undo_stack.pop(0)["doc"] or b"")
 
     def _snapshot(self, with_doc):
         return {"doc": self.doc.tobytes() if with_doc else None, "objs": copy.deepcopy(self.objs), "page": self.page}
@@ -227,6 +251,7 @@ class Editor(ttk.Frame):
     def zoom_fit(self):
         if not self.doc:
             return
+        self._commit_text()
         self.fit = True
         w, h = self.page_size()
         cw = max(200, self.cv.winfo_width() - 40)
@@ -236,6 +261,7 @@ class Editor(ttk.Frame):
     def set_zoom(self, z):
         if not self.doc:
             return
+        self._commit_text()
         self.fit = False
         self.zoom = min(6.0, max(0.15, z))
         self.redraw()
@@ -254,6 +280,7 @@ class Editor(ttk.Frame):
 
     def redraw(self):
         cv = self.cv
+        self._imgs.clear()
         cv.delete("all")
         if not self.doc:
             return
@@ -271,6 +298,11 @@ class Editor(ttk.Frame):
             self._draw_obj(o, i)
         if self.sel is not None and self.sel in self.objs[self.page]:
             self._draw_selection(self.sel)
+        if self.tool == "edit":
+            for run in self.page_runs():
+                rect = pymupdf.Rect(run["bbox"]) * page.rotation_matrix
+                cv.create_rectangle(*self.to_cv(rect.x0,rect.y0), *self.to_cv(rect.x1,rect.y1),
+                                    outline="#dc9bd4", dash=(3,3), tags="textguide")
         self.page_label.configure(text=f"Page {self.page + 1} / {self.doc.page_count}   {round(z * 100)}%")
 
     def to_cv(self, x, y):
@@ -291,7 +323,7 @@ class Editor(ttk.Frame):
             x0, y0 = self.to_cv(*o["rect"][:2])
             x1, y1 = self.to_cv(*o["rect"][2:])
             if t == "white":
-                cv.create_rectangle(x0, y0, x1, y1, fill="white", outline="#b0b4c0", dash=(3, 3), tags=tag)
+                cv.create_rectangle(x0, y0, x1, y1, fill=o.get("fill","white"), outline="#b0b4c0", dash=(3, 3), tags=tag)
             else:
                 w, h = max(1, int(x1 - x0)), max(1, int(y1 - y0))
                 rgb = tuple(int(c * 255) for c in core.hex_to_rgb(o["color"]))
@@ -494,9 +526,10 @@ class Editor(ttk.Frame):
             return
         self.tool = key
         self.tool_var.set(key)
+        self.mode_label.configure(text=dict(TOOLS).get(key,key.title()))
         self.sel = None
         cursor = {"select": "arrow", "text": "xterm", "hl": "crosshair", "ink": "pencil", "white": "crosshair"}
-        self.cv.configure(cursor=cursor.get(key, "arrow"))
+        self.cv.configure(cursor=cursor.get(key, "xterm" if key=="edit" else "crosshair"))
         if key == "text":
             self.size_var.set(str(self.settings.get("text_size", 14)))
             self.size_label.configure(text="pt")
@@ -513,7 +546,11 @@ class Editor(ttk.Frame):
                  "hl": "Drag over the area to highlight.",
                  "ink": "Draw with the mouse or pen.",
                  "white": "Drag over anything you want to remove. It is erased from the PDF when you save."}
-        self.set_status(hints.get(key, ""))
+        hints.update(edit="Click outlined text to edit it. For scanned pages use OCR. Ctrl+F finds and replaces text.",
+                     note="Click the page to add a sticky note.", crop="Drag to select the area to keep. Cropping only hides margins.",
+                     picture="Click a picture to replace or remove it throughout the PDF.",
+                     black="Drag a black redaction over source content. Check the saved copy before sharing.")
+        self.set_status(hints.get(key, "Drag on the page to add "+key+"."))
         if self.doc:
             self.redraw()
 
@@ -526,7 +563,7 @@ class Editor(ttk.Frame):
             return
         self._show_color(c)
         key = "text_color" if self.tool == "text" else "pen_color"
-        if self.tool in ("text", "ink"):
+        if self.tool in ("text", "ink", "underline", "strike", "box"):
             self.settings[key] = c
             core.save_settings(self.settings)
         if self.sel is not None and self.sel["type"] in ("text", "ink", "hl"):
@@ -575,12 +612,16 @@ class Editor(ttk.Frame):
     def _widget_at(self, x, y):
         page = self.doc[self.page]
         pt = pymupdf.Point(x, y) * page.derotation_matrix
+        self._field_page = page
         for w in page.widgets():
             if pt in w.rect:
                 return w
         return None
 
     def _hover(self, event):
+        if self.doc and self.tool == "edit":
+            self.show_run(self.at_text(*self.to_pdf(event.x,event.y)))
+            return
         if not self.doc or self.tool != "select":
             return
         x, y = self.to_pdf(event.x, event.y)
@@ -603,6 +644,22 @@ class Editor(ttk.Frame):
             if self.tool == "text":
                 return
         t = self.tool
+        if t == "edit":
+            obj = self._hit(x,y)
+            if obj and obj["type"]=="text":
+                self.edit_text(obj)
+            else:
+                self.edit_run(self.at_text(x,y))
+            return
+        if t == "picture":
+            self.picture(x,y)
+            return
+        if t == "note":
+            note = simpledialog.askstring("Sticky note","Comment",parent=self)
+            if note:
+                pt = pymupdf.Point(x,y) * self.doc[self.page].derotation_matrix
+                self.apply_change(lambda doc:doc[self.page].add_text_annot(pt,note),"Note added")
+            return
         if t == "select":
             if self._on_handle(x, y):
                 self.push_undo()
@@ -618,6 +675,8 @@ class Editor(ttk.Frame):
                 w = self._widget_at(x, y)
                 if w is not None:
                     self.fill_field(w)
+                else:
+                    self.open_note(x, y)
             self.redraw()
         elif t == "text":
             o = self._hit(x, y)
@@ -632,11 +691,11 @@ class Editor(ttk.Frame):
             self.objs[self.page].append(o)
             self._drag = ("ink", o)
             self._ink_last = self.to_cv(x, y)
-        elif t in ("hl", "white"):
+        elif t in ("hl", "white", "black", "box", "crop", "link", "underline", "strike"):
             self._drag = ("rect", x, y)
             a, b = self.to_cv(x, y)
             self.cv.create_rectangle(a, b, a, b, outline="#1a73e8", dash=(3, 3), tags="rubber",
-                                     fill=HL_COLOR if t == "hl" else "white", stipple="gray50" if t == "hl" else "")
+                                     fill={"hl":HL_COLOR,"white":"white","black":"black"}.get(t,""), stipple="gray50" if t == "hl" else "")
 
     def _move(self, event):
         if not self._drag:
@@ -700,8 +759,13 @@ class Editor(ttk.Frame):
             self.cv.delete("rubber")
             r = (min(x0, x), min(y0, y), max(x0, x), max(y0, y))
             if r[2] - r[0] > 2 and r[3] - r[1] > 2:
+                if self.tool in ("underline","strike","box","link","crop"):
+                    self._drag=None
+                    self.mark_area(self.tool,r)
+                    return
                 self.push_undo()
-                o = {"type": self.tool, "rect": r, "color": HL_COLOR}
+                o = {"type": "white" if self.tool=="black" else self.tool, "rect": r, "color": HL_COLOR,
+                     "fill": "black" if self.tool=="black" else "white"}
                 self.objs[self.page].append(o)
                 self.mark()
                 self.redraw()
@@ -723,6 +787,11 @@ class Editor(ttk.Frame):
             self._drag = None
             self.edit_text(o)
             return
+        if o is None and self.tool == "select":
+            run = self.at_text(x,y)
+            if run:
+                self.edit_run(run)
+                return
         self._down(event)
 
     def _wheel(self, event):
@@ -776,11 +845,18 @@ class Editor(ttk.Frame):
             lines = t.get("1.0", "end-1c").split("\n")
             t.configure(width=max(12, max(len(s) for s in lines) + 2), height=max(1, len(lines)))
         t.bind("<KeyRelease>", grow)
-        t.bind("<Escape>", lambda e: (self._commit_text(), "break")[1])
+        t.bind("<Control-s>", lambda e: (self.save(), "break")[1])
+        t.bind("<Escape>", lambda e: (self._cancel_text(), "break")[1])
         t.bind("<Control-Return>", lambda e: (self._commit_text(), "break")[1])
         if not new:
             self.cv.itemconfigure(f"obj{self.objs[self.page].index(obj)}", state="hidden")
         self._edit_widget = (t, win, obj, new)
+
+    def _cancel_text(self):
+        if self._edit_widget:
+            self._edit_widget[0].destroy()
+            self._edit_widget=None
+            self.redraw()
 
     def _commit_text(self):
         if not self._edit_widget:
@@ -917,9 +993,15 @@ class Editor(ttk.Frame):
             page = out[pno]
             mat = page.derotation_matrix
             whites = [o for o in objs if o["type"] == "white"]
+            if whites:
+                content_ops.check_page(page)
             for o in whites:  # real removal first, so later additions on top survive
                 r = pymupdf.Rect(o["rect"]) * mat
-                page.add_redact_annot(r, fill=(1, 1, 1))
+                if any(w.rect.intersects(r) for w in page.widgets()):
+                    raise ValueError("This area contains a form field. Remove its value separately before redacting around it.")
+                if any(a.rect.intersects(r) for a in page.annots() if a.info.get("content")):
+                    raise ValueError("This area contains a comment. Remove the comment first.")
+                page.add_redact_annot(r, fill=(0, 0, 0) if o.get("fill")=="black" else (1, 1, 1))
             if whites:
                 page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS)
             for o in objs:
@@ -943,8 +1025,8 @@ class Editor(ttk.Frame):
                     size = o["size"]
                     for i, line in enumerate(o["text"].split("\n")):
                         base = pymupdf.Point(o["x"], o["y"] + size * 0.93 + i * size * 1.2) * mat
-                        page.insert_text(base, line, fontsize=size, fontname="helv",
-                                         color=core.hex_to_rgb(o["color"]), rotate=page.rotation)
+                        content_ops.put_text(page, base, line, size,
+                                         color=core.hex_to_rgb(o["color"]), rotation=page.rotation)
         return out
 
     def save(self, ask=False):
@@ -952,7 +1034,11 @@ class Editor(ttk.Frame):
             return False
         self._commit_text()
         path = self.path
-        if ask or not path or os.path.splitext(path)[1].lower() != ".pdf":
+        if self.doc.get_sigflags() > 0 and self.dirty:
+            if not messagebox.askokcancel(core.APP_NAME,"This PDF may contain digital signatures. Editing can invalidate them. Save a separate copy?",parent=self):
+                return False
+            ask=True
+        if ask or self._save_copy or not path or os.path.splitext(path)[1].lower() != ".pdf":
             init = os.path.splitext(os.path.basename(path or "document"))[0] + (" (edited)" if path else "") + ".pdf"
             path = filedialog.asksaveasfilename(parent=self, title="Save PDF as", defaultextension=".pdf",
                                                 initialdir=os.path.dirname(path or "") or self.settings.get("last_dir"),
@@ -960,6 +1046,8 @@ class Editor(ttk.Frame):
             if not path:
                 return False
         try:
+            if self.doc.get_sigflags()>0 and os.path.normcase(os.path.abspath(path))==os.path.normcase(os.path.abspath(self.path)):
+                raise ValueError("Choose a new filename to preserve the signed original.")
             out = self.build_output()
             tmp = path + ".part"
             opts = dict(garbage=3, deflate=True)
@@ -972,6 +1060,7 @@ class Editor(ttk.Frame):
             messagebox.showerror(core.APP_NAME, f"Couldn't save the PDF:\n{e}", parent=self)
             return False
         self.path = path
+        self._save_copy = False
         self.dirty = False
         core.add_recent(self.settings, path)
         self._title()

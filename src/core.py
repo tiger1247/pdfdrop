@@ -3,7 +3,7 @@ import json
 import os
 import tempfile
 
-APP_NAME = "PDFDrop"
+APP_NAME = "ConceptX PDFDrop"
 APP_ID = "PDFDrop"
 
 
